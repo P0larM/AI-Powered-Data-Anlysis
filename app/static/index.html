@@ -784,7 +784,8 @@
         mcfadden_r_squared: "McFadden R²", f_statistic: "F statistic", f_p_value: "F-test p-value",
         likelihood_ratio_p_value: "Likelihood-ratio p-value", breusch_pagan_p_value: "Breusch-Pagan p-value",
         cohens_d: "Cohen's d", eta_squared: "Eta squared", welch_t: "Welch's t-test", mann_whitney_u: "Mann-Whitney U",
-        anova_f: "ANOVA F-test", kruskal_wallis: "Kruskal-Wallis" };
+        anova_f: "ANOVA F-test", kruskal_wallis: "Kruskal-Wallis", best_mase: "Best MASE", naive_mase: "Naive MASE",
+        adf_p_value: "ADF p-value (stationarity)", residual_ljung_box_p_value: "Ljung-Box p-value (residuals)" };
     const pretty = k => LABELS[k] || (k = k.replace(/_/g, " ")).charAt(0).toUpperCase() + k.slice(1);
     const fmtP = p => p < 0.001 ? "< 0.001" : fmtNum(p);
 
@@ -1233,13 +1234,14 @@
     const TOOL_TITLES = {
         run_regression: "Linear regression", run_logistic_regression: "Logistic regression",
         run_correlations: "Correlations", run_categorical_test: "Categorical association tests",
-        compare_groups: "Group comparison",
+        compare_groups: "Group comparison", run_predictive_model: "Predictive models",
+        run_forecast: "Forecast",
     };
     const metric = (label, v) => el("div", { class: "metric" }, el("i", { textContent: label }), el("b", { textContent: cell(v) }));
     const isObj = v => v && typeof v === "object" && !Array.isArray(v);
 
     // Headline numbers pulled from a result. Presentation only: values are shown exactly as computed.
-    const FIT_KEYS = ["r_squared", "adjusted_r_squared", "mcfadden_r_squared", "auc", "accuracy"];
+    const FIT_KEYS = ["r_squared", "adjusted_r_squared", "mcfadden_r_squared", "auc", "accuracy", "best_mase"];
     const P_KEYS = ["f_p_value", "likelihood_ratio_p_value"];
     function keyFindings(res) {
         const out = [], used = new Set();
@@ -1250,6 +1252,11 @@
             : el("span", { class: "pill good" }, icon(ICONS.check, 12, 2), "Significant at 5%");
         const tile = (label, value, extra) => el("div", { class: "finding" }, el("span", { textContent: label }), el("b", { textContent: value }), extra);
 
+        if (typeof res.best_model === "string") { out.push(tile("Best model", res.best_model)); used.add("best_model"); }
+        if (typeof res.best_test_score === "number") {
+            out.push(tile(`Test ${pretty(res.primary_metric || "score").toLowerCase()}`, fmtNum(res.best_test_score)));
+            used.add("best_test_score"); used.add("primary_metric");
+        }
         for (const k of FIT_KEYS) if (typeof res[k] === "number") { out.push(tile(pretty(k), fmtNum(res[k]))); used.add(k); }
         for (const k of P_KEYS) if (typeof res[k] === "number") { out.push(tile(pretty(k), fmtP(res[k]), sigPill(res[k]))); used.add(k); }
         if (isObj(res.tests)) for (const [name, t] of Object.entries(res.tests))
@@ -1291,7 +1298,7 @@
         const res = a.result, metrics = el("div", { class: "metrics" }), tables = [], longText = [];
         const { node: findings, used } = keyFindings(res);
         for (const [k, v] of Object.entries(res)) {
-            if (["sql", "note", "warnings", "validation"].includes(k) || used.has(k)) continue;
+            if (["sql", "note", "warnings", "validation", "model_keys", "best_model_key"].includes(k) || used.has(k)) continue;
             if (typeof v === "string" && (v.length > 80 || v.includes("\n"))) longText.push([k, v]);
             else if (v === null || ["number", "string", "boolean"].includes(typeof v)) metrics.append(metric(pretty(k), v));
             else if (Array.isArray(v) && v.length && isObj(v[0])) tables.push([k, v]);
@@ -1306,6 +1313,9 @@
             const cols = Object.keys(rows[0]);
             body.push(el("div", { class: "sub", textContent: pretty(k) }), dataTable(cols, rows.map(r => cols.map(c => r[c] ?? null))));
         }
+        // Decision-tree rules are meant to be read, so show them instead of burying them in the raw output.
+        const rules = longText.find(([k]) => k === "decision_tree_rules");
+        if (rules) body.push(el("div", { class: "sub", textContent: "Decision tree rules" }), el("pre", { class: "raw-json", textContent: rules[1] }));
         if (res.warnings?.length) body.push(el("div", { class: "warn", role: "note" }, res.warnings.map(w => el("div", {}, icon(ICONS.warn, 14), el("span", { textContent: w })))));
         if (res.note) body.push(el("p", { class: "note", textContent: res.note }));
         body.push(el("details", {}, el("summary", { textContent: "SQL and raw output" }),

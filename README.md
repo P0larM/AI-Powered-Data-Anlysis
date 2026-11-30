@@ -12,7 +12,7 @@ Upload a CSV, ask questions in plain English, and get answers backed by real SQL
 
 - **Upload data.** CSV/TSV files are cleaned (whitespace, `?`/`NA`/`null` markers become real NULLs, numeric columns are detected, column names are made SQL-safe), profiled, and loaded into PostgreSQL.
 - **Ask in plain English.** A Cohere model writes SQL, runs it, reads any error, and fixes its own mistakes.
-- **Run real statistics.** The model can call five tested tools:
+- **Run real statistics.** The model can call seven tested tools:
 
   | Tool | What it does |
     |---|---|
@@ -21,6 +21,8 @@ Upload a CSV, ask questions in plain English, and get answers backed by real SQL
   | `run_correlations` | Pearson/Spearman with Bonferroni and Benjamini-Hochberg corrections |
   | `run_categorical_test` | Chi-square tests with Cramér's V effect sizes |
   | `compare_groups` | Welch t-test + Mann-Whitney (2 groups), ANOVA + Kruskal-Wallis (3+), with effect sizes |
+  | `run_predictive_model` | Compares a linear reference, a decision tree, a random forest, gradient boosting and XGBoost on the same held-out rows, against a no-model baseline. Returns permutation feature importance and readable tree rules. Text features are encoded automatically |
+  | `run_forecast` | Time-series forecasting: naive and seasonal-naive baselines, exponential smoothing (ETS), ARIMA/SARIMA and Theta, scored on the most recent periods (MASE) and forecasting ahead with 95% intervals |
 
 - **Validate every result.** Each statistics result passes through a validation layer (`app/statistical_analysis/validation.py`) before the model sees it. It asks whether the result means what it seems to mean: a tiny p-value from a huge sample with a negligible effect size (it computes the smallest effect that would be "significant" at that n), non-significant results on samples too small to detect anything, p-values just under 0.05, false positives from multiple testing, heavy missing data, t-test vs. Mann-Whitney disagreement, skewed data under Pearson, overfitting, multicollinearity, separation, and models no better than guessing. The result is a verdict (*reliable* / *use with caution* / *unreliable*), a one-line summary, and suggested fixes the model can act on (e.g. re-run with Spearman). The model is told to build its answer around that verdict, and the UI shows it on each analysis card.
 - **Remember the conversation.** Follow-ups like "now split that by sex" or "redo it with separate class columns" work.

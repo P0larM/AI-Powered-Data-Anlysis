@@ -22,6 +22,7 @@ from app.statistical_analysis.multiple_testing import correct_p_values
 from app.statistical_analysis.regression import linear_regression
 from app.statistical_analysis.logistic_regression import logistic_regression
 from app.statistical_analysis.validation import validate_result
+from app.machine_learning import time_series, tree_models
 
 STATS_MAX_ROWS = 200_000
 STATS_TIMEOUT_MS = 30_000
@@ -112,7 +113,51 @@ STAT_TOOLS = [
         },
         ["group_column", "value_column"],
     ),
+    _tool(
+        "run_predictive_model",
+        "Train predictive models (tree-based methods plus a linear reference) to predict a target "
+        "from features, scored on held-out rows against a no-model baseline. Features may be numeric "
+        "or text categories (encoded automatically). Returns a model comparison table, permutation "
+        "feature importance for the best model, and readable rules when decision_tree is included. "
+        "Use for 'predict X', 'what drives X', 'which model is best'. Not for testing a single "
+        "hypothesis (use the statistics tools) or for data ordered in time (use run_forecast).",
+        {
+            "target": {"type": "string", "description": "Column to predict (numeric for regression, or a category/0-1 column)."},
+            "features": {"type": "array", "items": {"type": "string"},
+                         "description": "Predictor columns. Exclude IDs, survey weights and anything derived from "
+                                        "or recorded after the target."},
+            "models": {"type": "array",
+                       "items": {"type": "string", "enum": list(tree_models.MODELS)},
+                       "description": "Models to train and compare on the same split. Include 'linear' as the "
+                                      "reference. Default: linear, random_forest, xgboost."},
+            "task": {"type": "string", "enum": ["regression", "classification"],
+                     "description": "Optional. Inferred from the target: numeric with >10 values = regression."},
+        },
+        ["target", "features"],
+    ),
+    _tool(
+        "run_forecast",
+        "Forecast a time series. Compares forecasting models on the most recent periods (hold-out), "
+        "then forecasts ahead with the best one, with 95% prediction intervals. The query must return "
+        "ONE row per period: aggregate in SQL with date_trunc(...) and GROUP BY, ordered by date.",
+        {
+            "date_column": {"type": "string", "description": "Date/timestamp column (one row per period)."},
+            "value_column": {"type": "string", "description": "Numeric value to forecast."},
+            "horizon": {"type": "integer", "description": "Periods ahead to forecast (1-100). Default 12."},
+            "models": {"type": "array",
+                       "items": {"type": "string", "enum": list(time_series.MODELS)},
+                       "description": "Models to compare. Default: all of them."},
+            "frequency": {"type": "string", "enum": list(time_series.FREQUENCIES),
+                          "description": "Time step. Inferred from the dates if omitted."},
+            "seasonal_period": {"type": "integer",
+                                "description": "Periods per season (12 for monthly data with a yearly pattern, "
+                                               "7 for daily with a weekly one). Inferred from the frequency if omitted."},
+        },
+        ["date_column", "value_column"],
+    ),
 ]
+
+DEFAULT_PREDICTIVE_MODELS = ["linear", "random_forest", "xgboost"]
 
 
 # ---------- helpers ----------------------------------------------------------
@@ -224,12 +269,32 @@ def _compare(df, args):
     return compare_groups(df, args["group_column"], args["value_column"])
 
 
+def _predictive(df, args):
+    return tree_models.train_predictive_models(
+        df, args["target"], _as_list(args.get("features")) or None,
+        models=_as_list(args.get("models")) or DEFAULT_PREDICTIVE_MODELS,
+        task=args.get("task") or None,
+    )
+
+
+def _forecast(df, args):
+    return time_series.forecast(
+        df, args["date_column"], args["value_column"],
+        horizon=args.get("horizon") or 12,
+        models=_as_list(args.get("models")) or None,
+        frequency=args.get("frequency") or None,
+        seasonal_period=args.get("seasonal_period") or None,
+    )
+
+
 _HANDLERS = {
     "run_regression": _regression,
     "run_correlations": _correlations,
     "run_categorical_test": _categorical,
     "compare_groups": _compare,
     "run_logistic_regression": _logistic,
+    "run_predictive_model": _predictive,
+    "run_forecast": _forecast,
 }
 
 

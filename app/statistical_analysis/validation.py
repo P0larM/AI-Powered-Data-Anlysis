@@ -53,6 +53,9 @@ THRESHOLDS = {
     "r_squared": (0.02, 0.13, 0.26),   # Cohen's f2 = 0.02 / 0.15 / 0.35
     "auc_gain": (0.1, 0.2, 0.3),       # AUC - 0.5
     "std_beta": (0.1, 0.3, 0.5),
+    "prediction_r2": (0.05, 0.2, 0.5),   # held-out R-squared of a predictive model
+    "balanced_gain": (0.1, 0.25, 0.5),   # balanced accuracy above chance, scaled to 0..1
+    "forecast_gain": (0.05, 0.15, 0.3),  # 1 - MASE: error reduction versus the naive forecast
 }
 
 _SEVERITY_RANK = {"info": 0, "caution": 1, "critical": 2}
@@ -533,7 +536,172 @@ def _validate_logistic(report, result, df, args):
                             lambda b: f"odds ratio per SD = {math.exp(b):.3f}")
 
 
+def _validate_predictive(report, result, df, args):
+    task = result.get("task")
+    metric = result.get("primary_metric")
+    rows = result.get("models") or []
+    score = _num(result.get("best_test_score"))
+    n = result.get("observations") or 0
+    test_rows = result.get("test_rows") or 0
+    keys = result.get("model_keys") or []
+    best_key = result.get("best_model_key")
+    best_label = result.get("best_model", "the model")
+    if not rows or score is None:
+        report.summary = "No model produced a test score."
+        return
+    report.significant = None   # predictive models are judged on held-out accuracy, not p-values
+
+    # How much better than no model at all?
+    if task == "regression":
+        report.practical = magnitude(score, "prediction_r2")
+        effect_text = f"test R-squared = {score:.3f}"
+        useless = score < 0.01
+    elif metric == "auc":
+        report.practical = magnitude(score - 0.5, "auc_gain")
+        effect_text = f"test AUC = {score:.3f}"
+        useless = score < 0.55
+    else:
+        k = max(len(result.get("class_shares") or {}), 2)
+        gain = (score - 1 / k) / (1 - 1 / k)
+        report.practical = magnitude(gain, "balanced_gain")
+        effect_text = f"test balanced accuracy = {score:.3f} (chance = {1 / k:.3f})"
+        useless = gain < 0.05
+
+    if useless:
+        report.add("no_predictive_value", "critical",
+                   f"The best model ({best_label}, {effect_text}) predicts no better than the baseline. "
+                   "These features carry little information about the target.")
+        report.summary = f"No useful predictive power ({effect_text}); the features don't predict the target."
+        report.suggest("Say the target can't be predicted from these columns, or try other features.")
+    else:
+        report.summary = f"{best_label} predicts best, with {report.practical} predictive power ({effect_text})."
+
+    if task == "classification":
+        best_row = rows[0]
+        accuracy = _num(best_row.get("Test accuracy"))
+        base_accuracy = _num((result.get("baseline") or {}).get("accuracy"))
+        if accuracy is not None and base_accuracy is not None and accuracy - base_accuracy < 0.01 and not useless:
+            report.add("accuracy_vs_baseline", "caution",
+                       f"Accuracy ({accuracy:.1%}) is no better than always guessing the most common class "
+                       f"({base_accuracy:.1%}); report balanced accuracy or AUC instead.")
+        shares = list((result.get("class_shares") or {}).values())
+        if shares and min(shares) < 0.1:
+            report.add("class_imbalance", "caution",
+                       f"The rarest class is only {min(shares):.1%} of rows, so plain accuracy is misleading; "
+                       "rely on balanced accuracy and AUC.")
+
+    # Leakage: a near-perfect score usually means the answer is hidden in a feature.
+    importance = result.get("feature_importance") or []
+    top = importance[0] if importance else {}
+    leak_threshold = 0.98 if task == "regression" else 0.99
+    if score >= leak_threshold:
+        report.add("possible_leakage", "critical",
+                   f"Near-perfect test score ({effect_text}). Real-world data is rarely this predictable; "
+                   f"a feature probably contains the answer (the target in disguise, or something recorded after the outcome)"
+                   + (f". The top feature is '{top.get('Feature')}'." if top else "."))
+        report.suggest(f"Check whether '{top.get('Feature', 'the top feature')}' is derived from the target; drop it and re-run.")
+        report.summary = (f"Suspiciously perfect ({effect_text}): likely data leakage. Don't present this as "
+                          "real predictive power until the top features are checked.")
+    elif _num(top.get("Share %")) and top["Share %"] > 70:
+        report.add("single_feature_dominates", "caution",
+                   f"The model relies mostly on one column, '{top['Feature']}' ({top['Share %']:.0f}% of importance). "
+                   "Make sure it isn't a proxy for the target.")
+
+    # Overfitting: compare the train and test scores of the best model.
+    label = metric.replace("_", " ") if metric else ""
+    train = _num(rows[0].get(f"Train {label}"))
+    if train is not None and train - score > 0.1:
+        report.add("overfitting", "caution",
+                   f"{best_label} scores {train:.3f} on training rows but {score:.3f} on new rows: it memorises "
+                   "part of the training data. Trust the test score only.")
+
+    if n < 200:
+        report.add("sample_size", "caution",
+                   f"Only {n} rows. Tree models need a few hundred rows or more; the test score rests on just {test_rows} rows and is imprecise.")
+    elif test_rows < 100:
+        report.add("small_test_set", "caution", f"The test score is based on only {test_rows} rows.")
+
+    if result.get("id_like_features"):
+        report.add("id_columns", "caution",
+                   f"Columns that look like row IDs were used as features: {result['id_like_features']}. Leave them out.")
+        report.suggest("Re-run without the ID-like columns.")
+
+    # Do the trees earn their complexity over the linear reference?
+    if "linear" in keys and best_key and best_key != "linear":
+        linear_row = rows[keys.index("linear")]
+        linear_score = _num(linear_row.get(f"Test {label}"))
+        if linear_score is not None and score - linear_score < 0.01:
+            report.add("no_gain_over_linear", "info",
+                       f"{best_label} beats the linear model by less than 0.01 ({score:.3f} vs {linear_score:.3f}); "
+                       "the simpler, more interpretable linear model is just as good.")
+    elif "linear" not in keys:
+        report.add("no_reference_model", "info",
+                   "No linear model was trained for comparison, so we can't tell whether trees add anything over a simple model.")
+
+    heavy_missing = {k: v for k, v in (result.get("missing_share_by_feature") or {}).items() if v > 0.3}
+    if heavy_missing:
+        report.add("missing_features", "info",
+                   "Mostly-missing features: " + ", ".join(f"{k} ({v:.0%})" for k, v in heavy_missing.items()) + ".")
+
+
+def _validate_forecast(report, result, df, args):
+    rows = result.get("models") or []
+    best_mase = _num(result.get("best_mase"))
+    n = result.get("observations") or 0
+    holdout = result.get("holdout_periods") or 0
+    horizon = result.get("horizon") or 0
+    m = result.get("seasonal_period") or 0
+    frequency = result.get("frequency", "period")
+    best = result.get("best_model", "the model")
+    report.significant = None
+
+    if best_mase is not None:
+        report.practical = magnitude(1 - best_mase, "forecast_gain") if best_mase < 1 else "negligible"
+        if best_mase >= 1:
+            report.add("no_better_than_naive", "caution",
+                       f"No model beat the naive forecast on the hold-out (best MASE = {best_mase:.2f}). "
+                       "The series looks close to a random walk; the forecast is little better than 'same as last time'.")
+            report.summary = "No model beats simply repeating the last value; treat the forecast as a rough guide only."
+        else:
+            report.summary = (f"{best} forecasts best, with errors {1 - best_mase:.0%} smaller than the naive "
+                              f"method's on the hold-out (MASE = {best_mase:.2f}).")
+
+    if holdout < 4:
+        report.add("short_holdout", "caution",
+                   f"Models were compared on only {holdout} {frequency}(s), so the choice of best model is shaky.")
+    if m and n < 2 * m:
+        report.add("short_series", "caution",
+                   f"Fewer than two full seasons of data ({n} {frequency}s, season = {m}); seasonality can't be checked.")
+    elif n < 24:
+        report.add("short_series", "caution", f"Only {n} {frequency}s of history; forecasts are uncertain.")
+    if horizon > max(holdout, 1) * 2 or horizon > n / 3:
+        report.add("long_horizon", "caution",
+                   f"The forecast runs {horizon} {frequency}s ahead, well beyond what was tested ({holdout}). "
+                   "Accuracy drops the further out you go; the later values are extrapolation.")
+
+    ljung = _num(result.get("residual_ljung_box_p_value"))
+    if ljung is not None and ljung < ALPHA:
+        report.add("residual_autocorrelation", "caution",
+                   f"The chosen model leaves a pattern in its errors (Ljung-Box p = {_fmt(ljung)}); "
+                   "it misses some structure, so its intervals are probably too narrow.")
+
+    forecast = result.get("forecast") or []
+    level = abs(_num(result.get("series_mean")) or 0)
+    if forecast and level > 0:
+        last = forecast[-1]
+        lower, upper = _num(last.get("lower_95")), _num(last.get("upper_95"))
+        if lower is not None and upper is not None and (upper - lower) / level > 1:
+            report.add("wide_intervals", "info",
+                       f"By the end of the horizon the 95% interval ({_fmt(lower)} to {_fmt(upper)}) is wider than the "
+                       "series' typical level: the forecast is very uncertain that far out.")
+    if result.get("missing_periods_filled"):
+        report.add("filled_gaps", "info",
+                   f"{result['missing_periods_filled']} missing {frequency}(s) were filled by interpolation.")
+
+
 _VALIDATORS = {
+    "run_predictive_model": _validate_predictive,
+    "run_forecast": _validate_forecast,
     "compare_groups": _validate_compare_groups,
     "run_correlations": _validate_correlations,
     "run_categorical_test": _validate_categorical,
