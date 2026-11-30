@@ -1,6 +1,6 @@
 
 # AI Data Analyst
-<img width="2549" height="1324" alt="AI-Demo" src="https://github.com/user-attachments/assets/0f9f14ae-5782-4eb2-9a8d-19d4f7d5b5ce" />
+<img width="2540" height="1320" alt="AI-Demo-pt2" src="https://github.com/user-attachments/assets/485d37df-46f2-40b7-b365-15c16fb26359" />
 Upload a CSV, ask questions in plain English, and get answers backed by real SQL and real statistics. Every answer shows the exact query that produced it.
 
 ## Try it live
@@ -10,6 +10,10 @@ Upload a CSV, ask questions in plain English, and get answers backed by real SQL
 1. Sign up with an email, a password (8+ characters) and your own [Cohere API key](https://dashboard.cohere.com/api-keys) (a free trial key works). The app uses your key for your questions.
 2. Click **Verify now (demo)**. No email is actually sent (see [Known limitations](#known-limitations)).
 3. Log in, upload a CSV, and ask a question.
+
+Due to API keys not being concealed (see [Known limitations](#known-limitations)), try it out with a demo account, although AI calls are limited!
+- email: diojoofficial@gmail.com
+- password: 12345678
 
 It runs on Render's free plan, so the first visit after a quiet spell can take up to a minute while the server wakes up.
 
