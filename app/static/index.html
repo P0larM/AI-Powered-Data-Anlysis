@@ -299,6 +299,23 @@
         .warn svg{flex:none;margin-top:2px}
         .note{font-size:13px;margin:12px 0 0;color:var(--text-2)}
 
+        /* analysis validation: does the result mean what it seems to? */
+        .verdict{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:500;white-space:nowrap;border:1px solid var(--line)}
+        .verdict::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+        .verdict.reliable{background:var(--good-soft);color:var(--good);border-color:rgba(79,196,143,.25)}
+        .verdict.use_with_caution{background:var(--warn-soft);color:var(--warn);border-color:var(--warn-line)}
+        .verdict.unreliable{background:var(--err-soft);color:var(--err);border-color:rgba(240,122,122,.3)}
+        .validation{margin:12px 0 4px;padding:12px 14px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg);font-size:13px}
+        .validation .v-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-weight:500}
+        .validation .v-head span:last-child{color:var(--text);font-weight:400}
+        .validation ul{margin:10px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px}
+        .validation li{display:flex;gap:8px;color:var(--text-2);line-height:1.45}
+        .validation li svg{flex:none;margin-top:2px}
+        .validation li.caution{color:var(--warn)}
+        .validation li.critical{color:var(--err)}
+        .validation .v-next{margin-top:10px;color:var(--text-2)}
+        .validation .v-next b{font-weight:500;color:var(--text)}
+
         /* ---------- dashboard ---------- */
         .wrap.wide{max-width:1120px}
         .dash-view{padding:0 0 40px}
@@ -1226,9 +1243,11 @@
     const P_KEYS = ["f_p_value", "likelihood_ratio_p_value"];
     function keyFindings(res) {
         const out = [], used = new Set();
-        const sigPill = p => p < 0.05
-            ? el("span", { class: "pill good" }, icon(ICONS.check, 12, 2), "Significant at 5%")
-            : el("span", { class: "pill" }, "Not significant");
+        // A significant p-value with a negligible effect is not shown as a win.
+        const negligible = res.validation?.practical_significance === "negligible";
+        const sigPill = p => p >= 0.05 ? el("span", { class: "pill" }, "Not significant")
+            : negligible ? el("span", { class: "pill", title: "Significant only because of the sample size" }, "Significant, negligible effect")
+            : el("span", { class: "pill good" }, icon(ICONS.check, 12, 2), "Significant at 5%");
         const tile = (label, value, extra) => el("div", { class: "finding" }, el("span", { textContent: label }), el("b", { textContent: value }), extra);
 
         for (const k of FIT_KEYS) if (typeof res[k] === "number") { out.push(tile(pretty(k), fmtNum(res[k]))); used.add(k); }
@@ -1254,11 +1273,25 @@
         return { node: out.length ? el("div", { class: "findings" }, stagger(out)) : null, used };
     }
 
+    const VERDICT_LABELS = { reliable: "Reliable", use_with_caution: "Use with caution", unreliable: "Unreliable" };
+    const verdictBadge = v => VERDICT_LABELS[v?.verdict]
+        ? el("span", { class: `verdict ${v.verdict}`, textContent: VERDICT_LABELS[v.verdict] }) : null;
+
+    function validationNode(v) {
+        if (!isObj(v) || !VERDICT_LABELS[v.verdict]) return null;
+        const checks = (v.checks || []).filter(c => c.severity !== "info" || v.checks.length <= 3);
+        return el("div", { class: "validation", role: "note", "aria-label": "Result validation" },
+            el("div", { class: "v-head" }, verdictBadge(v), el("span", { textContent: v.summary || "" })),
+            checks.length ? el("ul", {}, checks.map(c => el("li", { class: c.severity },
+                icon(c.severity === "info" ? ICONS.check : ICONS.warn, 14), el("span", { textContent: c.message })))) : null,
+            v.suggestions?.length ? el("div", { class: "v-next" }, el("b", { textContent: "Next step: " }), v.suggestions.join(" ")) : null);
+    }
+
     function analysisNode(a) {
         const res = a.result, metrics = el("div", { class: "metrics" }), tables = [], longText = [];
         const { node: findings, used } = keyFindings(res);
         for (const [k, v] of Object.entries(res)) {
-            if (["sql", "note", "warnings"].includes(k) || used.has(k)) continue;
+            if (["sql", "note", "warnings", "validation"].includes(k) || used.has(k)) continue;
             if (typeof v === "string" && (v.length > 80 || v.includes("\n"))) longText.push([k, v]);
             else if (v === null || ["number", "string", "boolean"].includes(typeof v)) metrics.append(metric(pretty(k), v));
             else if (Array.isArray(v) && v.length && isObj(v[0])) tables.push([k, v]);
@@ -1268,7 +1301,7 @@
                 else for (const [k2, v2] of Object.entries(v)) if (typeof v2 !== "object") metrics.append(metric(`${pretty(k)}, ${k2}`, v2));
             }
         }
-        const body = [findings, metrics.children.length ? metrics : null];
+        const body = [findings, validationNode(res.validation), metrics.children.length ? metrics : null];
         for (const [k, rows] of tables) {
             const cols = Object.keys(rows[0]);
             body.push(el("div", { class: "sub", textContent: pretty(k) }), dataTable(cols, rows.map(r => cols.map(c => r[c] ?? null))));
@@ -1282,7 +1315,8 @@
         const n = res.observations ?? res.rows_analyzed;
         return el("details", { open: true, class: "analysis" },
             el("summary", {}, el("span", { class: "kind" }, icon(ICONS.stat, 13)), TOOL_TITLES[a.tool] || a.tool,
-                typeof n === "number" ? el("span", { class: "cnt", textContent: `${n.toLocaleString()} observations` }) : null),
+                typeof n === "number" ? el("span", { class: "cnt", textContent: `${n.toLocaleString()} observations` }) : null,
+                verdictBadge(res.validation)),
             el("div", { class: "inner" }, body));
     }
 

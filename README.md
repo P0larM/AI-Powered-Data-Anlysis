@@ -22,6 +22,7 @@ Upload a CSV, ask questions in plain English, and get answers backed by real SQL
   | `run_categorical_test` | Chi-square tests with Cramér's V effect sizes |
   | `compare_groups` | Welch t-test + Mann-Whitney (2 groups), ANOVA + Kruskal-Wallis (3+), with effect sizes |
 
+- **Validate every result.** Each statistics result passes through a validation layer (`app/statistical_analysis/validation.py`) before the model sees it. It asks whether the result means what it seems to mean: a tiny p-value from a huge sample with a negligible effect size (it computes the smallest effect that would be "significant" at that n), non-significant results on samples too small to detect anything, p-values just under 0.05, false positives from multiple testing, heavy missing data, t-test vs. Mann-Whitney disagreement, skewed data under Pearson, overfitting, multicollinearity, separation, and models no better than guessing. The result is a verdict (*reliable* / *use with caution* / *unreliable*), a one-line summary, and suggested fixes the model can act on (e.g. re-run with Spearman). The model is told to build its answer around that verdict, and the UI shows it on each analysis card.
 - **Remember the conversation.** Follow-ups like "now split that by sex" or "redo it with separate class columns" work.
 - **Browser UI.** Dataset picker, upload, formatted answers, highlighted SQL, data tables, bar charts, statistics cards, dark mode, mobile layout.
 

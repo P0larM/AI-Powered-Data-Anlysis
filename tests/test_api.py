@@ -1,10 +1,19 @@
+from datetime import timedelta
+
 import pytest
 from fastapi.testclient import TestClient
 
 from app.api import server
 
 client = TestClient(server.app)
-HEADERS = {"X-User-Id": "tester"}
+
+
+def bearer(user_id="tester", minutes=5):
+    token = server.create_access_token({"sub": user_id}, timedelta(minutes=minutes))
+    return {"Authorization": f"Bearer {token}"}
+
+
+HEADERS = bearer()
 CSV = ("people.csv", b"Name, Age\nAna, 39\nBo, ?\n", "text/csv")
 
 
@@ -14,6 +23,14 @@ class FakeConn:
 
     def __exit__(self, *args):
         return False
+
+
+@pytest.fixture(autouse=True)
+def fake_users(monkeypatch):
+    """current_user() looks users up in the database; serve them from a dict instead."""
+    users = {"tester": {"id": "tester", "is_verified": True, "cohere_api_key": "test-key-123"}}
+    monkeypatch.setattr(server, "get_user_by_id", lambda user_id: users.get(user_id))
+    return users
 
 
 @pytest.fixture
@@ -35,9 +52,24 @@ def test_health():
     assert client.get("/health").json() == {"status": "ok"}
 
 
-def test_user_header_is_required_and_validated():
-    assert client.get("/datasets").status_code == 422
-    assert client.get("/datasets", headers={"X-User-Id": "Bad User!"}).status_code == 400
+def test_auth_is_required_and_validated(fake_db, fake_users):
+    assert client.get("/datasets").status_code == 401
+    assert client.get("/datasets", headers={"Authorization": "Bearer not-a-jwt"}).status_code == 401
+    assert client.get("/datasets", headers=bearer("nobody")).status_code == 401
+    assert client.get("/datasets", headers=bearer(minutes=-1)).status_code == 401  # expired
+    assert client.get("/datasets", headers=HEADERS).status_code == 200
+
+
+def test_unverified_or_keyless_users_are_refused(fake_db, fake_users):
+    fake_users["tester"]["is_verified"] = False
+    assert client.get("/datasets", headers=HEADERS).status_code == 403
+    fake_users["tester"].update(is_verified=True, cohere_api_key=None)
+    assert client.get("/datasets", headers=HEADERS).status_code == 403
+
+
+def test_malformed_user_id_is_rejected(fake_users):
+    fake_users["Bad User!"] = {"id": "Bad User!", "is_verified": True, "cohere_api_key": "k" * 12}
+    assert client.get("/datasets", headers=bearer("Bad User!")).status_code == 400
 
 
 def test_upload_cleans_and_names_the_table(fake_db):
@@ -62,30 +94,25 @@ def test_bad_uploads(fake_db, monkeypatch):
     assert client.post("/datasets", headers=HEADERS, files={"file": CSV}).status_code == 413
 
 
-def test_ask_requires_datasets_and_a_key(fake_db, monkeypatch):
+def test_ask_requires_datasets(fake_db):
     body = {"question": "how many rows?"}
-    monkeypatch.delenv("COHERE_API_KEY", raising=False)
-    assert client.post("/ask", headers=HEADERS, json=body).status_code == 500
-    monkeypatch.setenv("COHERE_API_KEY", "test")
     assert client.post("/ask", headers=HEADERS, json=body).status_code == 404
     assert client.post("/ask", headers=HEADERS, json={"question": ""}).status_code == 422
     assert client.post("/ask", headers=HEADERS, json={"question": "   "}).status_code == 422
 
 
 def test_ask_returns_the_assistant_result(fake_db, monkeypatch):
-    monkeypatch.setenv("COHERE_API_KEY", "test")
     fake_db["datasets"] = [{"table_name": "people"}]
     monkeypatch.setattr(server, "answer_question",
-                        lambda q, uid, ds, conn, history=None: {"answer": f"echo: {q}", "queries": [], "analyses": [], "api_calls": 1})
+                        lambda q, uid, ds, conn, client=None, history=None: {"answer": f"echo: {q}", "queries": [], "analyses": [], "api_calls": 1})
     response = client.post("/ask", headers=HEADERS, json={"question": " hi "})
     assert response.status_code == 200 and response.json()["answer"] == "echo: hi"
 
 def test_ask_passes_history_and_scopes_to_a_table(fake_db, monkeypatch):
-    monkeypatch.setenv("COHERE_API_KEY", "test")
     fake_db["datasets"] = [{"table_name": "people"}, {"table_name": "other"}]
     seen = {}
 
-    def fake_answer(q, uid, ds, conn, history=None):
+    def fake_answer(q, uid, ds, conn, client=None, history=None):
         seen.update(tables=[d["table_name"] for d in ds], history=history)
         return {"answer": "ok", "queries": [], "analyses": [], "api_calls": 1}
 

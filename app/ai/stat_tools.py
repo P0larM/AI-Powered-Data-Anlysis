@@ -1,5 +1,9 @@
 """Statistics tools the model can call.
 
+Every result also carries a "validation" block (app/statistical_analysis/
+validation.py) that judges whether the result means what it seems to mean,
+e.g. a tiny p-value that only reflects a huge sample.
+
 The model never runs code. It picks one of these fixed tools and supplies a
 SQL query (validated and run by run_user_query) plus column names. The
 result of the query becomes a DataFrame that goes into the reviewed
@@ -17,6 +21,7 @@ from app.statistical_analysis.group_comparison import compare_groups
 from app.statistical_analysis.multiple_testing import correct_p_values
 from app.statistical_analysis.regression import linear_regression
 from app.statistical_analysis.logistic_regression import logistic_regression
+from app.statistical_analysis.validation import validate_result
 
 STATS_MAX_ROWS = 200_000
 STATS_TIMEOUT_MS = 30_000
@@ -245,6 +250,7 @@ def run_stat_tool(name, arguments, query_conn, user_id, allowed_tables):
         raise ValueError(f"Missing argument or unknown column: {error.args[0]}") from error
 
     output = _clean(output)
+    output["validation"] = _clean(validate_result(name, output, df, arguments))
     output["sql"] = sql_used
     output["rows_analyzed"] = int(len(df))
     return output

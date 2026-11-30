@@ -6,7 +6,8 @@ Interactive docs: http://127.0.0.1:8000/docs
 """
 import os
 import jwt
-from datetime import datetime, timedelta
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -24,7 +25,13 @@ from app.api.dashboard import get_dashboard_data, get_variable_models
 from app.database.auth import ensure_auth_tables, create_user, get_user_by_email, verify_password, get_user_by_id, mark_user_verified
 from fastapi.responses import FileResponse
 
-app = FastAPI(title="AI Data Analyst")
+@asynccontextmanager
+async def lifespan(app):
+    ensure_auth_tables()
+    yield
+
+
+app = FastAPI(title="AI Data Analyst", lifespan=lifespan)
 
 # Security configuration
 SECRET_KEY = os.environ.get("JWT_SECRET_KEY", "super-secret-development-key-change-me")
@@ -33,10 +40,6 @@ ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 1 week
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
 
-@app.on_event("startup")
-def on_startup():
-    ensure_auth_tables()
-
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets"), name="assets")
 
@@ -44,9 +47,9 @@ app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets"), name="assets"
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     to_encode = data.copy()
     if expires_delta:
-        expire = datetime.utcnow() + expires_delta
+        expire = datetime.now(timezone.utc) + expires_delta
     else:
-        expire = datetime.utcnow() + timedelta(minutes=15)
+        expire = datetime.now(timezone.utc) + timedelta(minutes=15)
     to_encode.update({"exp": expire})
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt

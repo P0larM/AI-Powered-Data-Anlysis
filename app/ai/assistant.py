@@ -56,6 +56,13 @@ Statistics:
 - For a yes/no outcome use run_logistic_regression, not run_regression. Odds ratios are per one-unit increase of the predictor, so state the unit (per year of age, per dollar). An odds ratio of 1.5 means 50% higher odds, not a 50% higher probability.
 - AUC and accuracy are in-sample, so call them optimistic and compare accuracy to the baseline (always guessing the majority class).
 - Never report a statistic that a tool did not return.
+Validation (every statistics result has a `validation` block; read it before you write anything):
+- Build the answer around validation.summary and validation.practical_significance, not around the p-value. A p-value says whether an effect is distinguishable from zero; it says nothing about whether the effect matters.
+- If statistically_significant is true but practical_significance is "negligible", the honest conclusion is "no meaningful effect". Say it is technically significant only because of the large sample, and give the effect size. Never call such a result an important finding.
+- verdict "use_with_caution": give the result, then the caution-level checks in plain words (one short sentence each).
+- verdict "unreliable": do not present the result as a conclusion. Explain what is wrong. If validation.suggestions names a fix you can do with your tools (e.g. re-run with spearman, merge rare categories, drop a predictor), do it once and report the corrected result alongside the problem.
+- A non-significant result on a small sample is "not enough evidence", never "no effect".
+- Don't paste the validation block or its check names; translate it into the answer.
 
 Conversation:
 - The question may be a follow-up ("redo that", "now by sex", "what about women?"). Earlier answers may end with internal notes listing the SQL and tool calls used. Use them to interpret the follow-up and reuse the same table and columns unless the user changes them. Never repeat or mention the notes.
