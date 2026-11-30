@@ -3,10 +3,15 @@
 <img width="2549" height="1324" alt="AI-Demo" src="https://github.com/user-attachments/assets/0f9f14ae-5782-4eb2-9a8d-19d4f7d5b5ce" />
 Upload a CSV, ask questions in plain English, and get answers backed by real SQL and real statistics. Every answer shows the exact query that produced it.
 
-<p align="center">
-  <!-- Record a short GIF (upload -> question -> follow-up -> statistics) and save it as docs/demo.gif -->
-  <img src="docs/demo.gif" alt="Demo: uploading a CSV and asking questions about it" width="850">
-</p>
+## Try it live
+
+**👉 [LIVE_URL](LIVE_URL)**
+
+1. Sign up with an email, a password (8+ characters) and your own [Cohere API key](https://dashboard.cohere.com/api-keys) (a free trial key works). The app uses your key for your questions.
+2. Click **Verify now (demo)**. No email is actually sent (see [Known limitations](#known-limitations)).
+3. Log in, upload a CSV, and ask a question.
+
+It runs on Render's free plan, so the first visit after a quiet spell can take up to a minute while the server wakes up.
 
 ## What it does
 
@@ -26,6 +31,8 @@ Upload a CSV, ask questions in plain English, and get answers backed by real SQL
 
 - **Validate every result.** Each statistics result passes through a validation layer (`app/statistical_analysis/validation.py`) before the model sees it. It asks whether the result means what it seems to mean: a tiny p-value from a huge sample with a negligible effect size (it computes the smallest effect that would be "significant" at that n), non-significant results on samples too small to detect anything, p-values just under 0.05, false positives from multiple testing, heavy missing data, t-test vs. Mann-Whitney disagreement, skewed data under Pearson, overfitting, multicollinearity, separation, and models no better than guessing. The result is a verdict (*reliable* / *use with caution* / *unreliable*), a one-line summary, and suggested fixes the model can act on (e.g. re-run with Spearman). The model is told to build its answer around that verdict, and the UI shows it on each analysis card.
 - **Remember the conversation.** Follow-ups like "now split that by sex" or "redo it with separate class columns" work.
+- **Accounts.** Sign-up and login with hashed passwords (bcrypt) and JWT tokens. Each user brings their own Cohere API key and only ever sees their own datasets.
+- **Dataset dashboard.** Per-dataset statistics, correlations and simple regressions for any chosen outcome column. Datasets can be renamed and deleted.
 - **Browser UI.** Dataset picker, upload, formatted answers, highlighted SQL, data tables, bar charts, statistics cards, dark mode, mobile layout.
 
 ## How it works
@@ -77,7 +84,8 @@ pip install -r requirements.txt
 | `INGEST_DATABASE_URL` | Login that creates schemas/tables and loads data |
 | `QUERY_DATABASE_URL` | Login used for AI-generated queries (read-only) |
 | `QUERY_DB_ROLE` | Name of the query login (default `app_query`) |
-| `COHERE_API_KEY` | Your Cohere key |
+| `JWT_SECRET_KEY` | Long random string used to sign login tokens. Generate one with `python -c "import secrets; print(secrets.token_hex(32))"`. Optional locally (falls back to a development key), **required in production** |
+| `COHERE_API_KEY` | Your Cohere key, used by the terminal chat and the evals. The web app uses the key each user enters at sign-up |
 | `COHERE_MODEL` | Optional; default `command-a-03-2025` |
 
 Special characters in database passwords must be percent-encoded in the URLs (for example `$` becomes `%24`). `.env` is git-ignored; never commit it.
@@ -98,6 +106,39 @@ uvicorn app.api.server:app --reload
 
 Open <http://127.0.0.1:8000/>. Interactive API docs are at `/docs`. For a terminal chat instead: `python -m app.ai.assistant`.
 
+## Deployment
+
+The live demo runs on [Render](https://render.com) (web service) with a [Neon](https://neon.tech) PostgreSQL database.
+
+**Database (Neon).** Create a project, then run the role setup in Neon's SQL Editor. It is `setup.sql` without the `CREATE DATABASE` line, using Neon's database (`neondb`) instead of `ai_data_analyst`:
+
+```sql
+CREATE ROLE app_ingest LOGIN PASSWORD '<ingest-password>' CREATEROLE;
+CREATE ROLE app_query  LOGIN PASSWORD '<query-password>'  NOINHERIT;
+
+GRANT CREATE  ON DATABASE neondb TO app_ingest;
+GRANT CONNECT ON DATABASE neondb TO app_query;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+ALTER ROLE app_query SET default_transaction_read_only = on;
+```
+
+Build both database URLs from Neon's **direct** connection string (connection pooling off, no `-pooler` in the host), because queries rely on `SET LOCAL ROLE`:
+
+```
+postgresql://app_ingest:<ingest-password>@<neon-host>/neondb?sslmode=require
+postgresql://app_query:<query-password>@<neon-host>/neondb?sslmode=require
+```
+
+**Web service (Render).** Create a web service from this repo:
+
+| Setting | Value |
+|---|---|
+| Root directory | *(blank)* |
+| Build command | `pip install -r requirements.txt` |
+| Start command | `uvicorn app.api.server:app --host 0.0.0.0 --port $PORT` |
+
+Environment variables: `INGEST_DATABASE_URL`, `QUERY_DATABASE_URL`, `JWT_SECRET_KEY`, `COHERE_API_KEY`, and `PYTHON_VERSION` (e.g. `3.12.7`). The auth tables are created automatically on first start.
+
 ## Try these questions
 
 | Dataset | Question |
@@ -110,14 +151,21 @@ Open <http://127.0.0.1:8000/>. Interactive API docs are at `/docs`. For a termin
 
 ## API
 
-All endpoints need an `X-User-Id` header (lowercase letters, digits, underscores).
+Dataset and question endpoints need a login token: `Authorization: Bearer <token>` from `POST /auth/login`.
 
 | Endpoint | Description |
 |---|---|
 | `GET /` | The web UI |
 | `GET /health` | Health check |
+| `POST /auth/register` | `{"email", "password", "cohere_api_key"}` creates an account |
+| `POST /auth/verify` | `?email=...` marks the account verified (demo placeholder; no email is sent) |
+| `POST /auth/login` | Form fields `username` (email) and `password`; returns a bearer token |
 | `POST /datasets` | Upload a file (`file`, optional `table_name`, `has_header`, `replace`). Max 50 MB. |
 | `GET /datasets` | List your tables. `?include_profile=true` adds full column statistics. |
+| `PATCH /datasets/{table}` | Rename a dataset |
+| `DELETE /datasets/{table}` | Permanently delete a dataset |
+| `GET /datasets/{table}/dashboard` | Dashboard statistics for a dataset |
+| `GET /datasets/{table}/variables/{column}/models` | Simple linear or logistic regressions with that column as the outcome |
 | `POST /ask` | `{"question": "...", "table": "optional", "history": [...]}` returns the answer, SQL, analyses, and a `turn` object to send back as history for follow-ups. |
 
 ## Project structure
@@ -135,8 +183,7 @@ Ai-Data-Analyst/
 │   └── isolation_check.py     # proves the database role blocks writes and cross-user reads
 ├── evals/                     # accuracy checks for the AI (see below)
 ├── tests/                     # pytest suite
-├── datasets/                  # put sample data here
-└── docs/                      # demo.gif
+└── datasets/                  # put sample data here
 ```
 
 ## Tests and evals
@@ -157,7 +204,9 @@ The evals use Adult and Titanic questions whose correct answers are known, and c
 
 ## Known limitations
 
-- **No real authentication.** `X-User-Id` is a development placeholder: anyone who can reach the server can act as any user. Keep it on `127.0.0.1` until real auth is added.
+- **Email verification is a placeholder.** No email is sent, and `/auth/verify` verifies any address without a token, so it does not prove someone owns their email.
+- **Users' Cohere keys are stored as plain text** in the database.
+- **Free hosting.** The demo sleeps after 15 minutes without visits, and Neon's free tier has limited storage, so keep uploads small.
 - **Cohere trial keys** are rate limited (about 20 requests/minute, 1,000 calls/month) and meant for non-commercial use; check Cohere's current terms.
 - Dates are loaded as plain text, not parsed.
 - `NA`, `null`, `?` and similar strings are always treated as missing; there is no per-upload option yet.
@@ -166,5 +215,5 @@ The evals use Adult and Titanic questions whose correct answers are known, and c
 
 ## Roadmap
 
-Real authentication and per-user question limits · deleting datasets · date parsing · configurable missing-value markers · held-out validation for logistic regression · connection pooling · machine learning methods · hypothesis testing
+Real email verification · encrypted API key storage · per-user question limits · date parsing · configurable missing-value markers · held-out validation for logistic regression · connection pooling
 
