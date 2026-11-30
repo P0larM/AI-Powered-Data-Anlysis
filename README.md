@@ -5,7 +5,7 @@ Upload a CSV, ask questions in plain English, and get answers backed by real SQL
 
 ## Try it live
 
-**👉 [LIVE_URL](LIVE_URL)**
+**👉 [LIVE_URL](https://ai-powered-data-anlysis.onrender.com/)**
 
 1. Sign up with an email, a password (8+ characters) and your own [Cohere API key](https://dashboard.cohere.com/api-keys) (a free trial key works). The app uses your key for your questions.
 2. Click **Verify now (demo)**. No email is actually sent (see [Known limitations](#known-limitations)).
